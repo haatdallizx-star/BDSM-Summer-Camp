@@ -39,6 +39,7 @@ EXPECTED_TOOLS = {
     "get_history",
     "send_user_message",
     "add_ai_reply",
+    "import_session",
     "update_suggestions",
     "delete_session",
 }
@@ -203,6 +204,75 @@ class McpServerTests(unittest.TestCase):
                     "session_id": session_id,
                     "content": "hi",
                     "input_type": "yell",
+                })
+                self.assertTrue(result.isError)
+            finally:
+                await self.close_stdio(client, session)
+
+        run(scenario())
+
+    def test_import_session_creates_session_with_history(self) -> None:
+        """import_session 应把过去对话按序归档成新会话，且对默认访客可见。"""
+
+        async def scenario():
+            client, session = await self.connect_stdio()
+            try:
+                result, imported = await self.call(session, "import_session", {
+                    "topic": "Safeword",
+                    "mode": "study",
+                    "ai_name": "Treasure",
+                    "visitor_id": "mcp-local",
+                    "messages": [
+                        {"role": "user", "content": "我们定一个安全词，好吗？"},
+                        {"role": "assistant", "content": "好，我们用「海盐」。"},
+                        {"role": "user", "input_type": "question", "content": "它该怎么用？"},
+                        {"role": "assistant", "content": "当它被说出时，我们停下，回到呼吸。"},
+                    ],
+                })
+                self.assertFalse(result.isError)
+                self.assertEqual(imported["topic"], "Safeword")
+                roles = [m["role"] for m in imported["messages"]]
+                self.assertEqual(roles, ["user", "main_ai", "user", "main_ai"])
+                self.assertEqual(imported["messages"][0]["speaker"], "你")
+                self.assertEqual(imported["messages"][1]["speaker"], "Treasure")
+                self.assertEqual(imported["messages"][0]["input_type"], "speech")
+                self.assertEqual(imported["messages"][2]["input_type"], "question")
+
+                result, history = await self.call(session, "get_history", {
+                    "session_id": imported["session_id"],
+                })
+                self.assertFalse(result.isError)
+                self.assertEqual(len(history["messages"]), 4)
+
+                result, listed = await self.call(session, "list_sessions", {"visitor_id": "mcp-local"})
+                self.assertFalse(result.isError)
+                self.assertEqual(listed["sessions"][0]["session_id"], imported["session_id"])
+            finally:
+                await self.close_stdio(client, session)
+
+        run(scenario())
+
+    def test_import_session_validates_input(self) -> None:
+        """非法 role / 空消息 / 非法 input_type 应返回工具错误而不是崩溃。"""
+
+        async def scenario():
+            client, session = await self.connect_stdio()
+            try:
+                result, _ = await self.call(session, "import_session", {
+                    "topic": "Consent",
+                    "messages": [{"role": "system", "content": "hi"}],
+                })
+                self.assertTrue(result.isError)
+
+                result, _ = await self.call(session, "import_session", {
+                    "topic": "Consent",
+                    "messages": [],
+                })
+                self.assertTrue(result.isError)
+
+                result, _ = await self.call(session, "import_session", {
+                    "topic": "Consent",
+                    "messages": [{"role": "user", "content": "hi", "input_type": "bogus"}],
                 })
                 self.assertTrue(result.isError)
             finally:

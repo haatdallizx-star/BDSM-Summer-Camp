@@ -166,6 +166,14 @@ class AudienceItem(BaseModel):
     comment: str = Field(..., description="观众的中文评论")
 
 
+class ImportMessage(BaseModel):
+    """import_session 的单条历史消息。"""
+
+    role: str = Field(..., description='"user"（用户）或 "assistant"（主 AI 当时的回复）')
+    content: str = Field(..., description="消息正文")
+    input_type: str = Field(default="speech", description="user 消息的参与方式（assistant 消息忽略）")
+
+
 # ---------------------------------------------------------------------------
 # 服务端说明（MCP instructions：客户端接入时可直接读取）
 # ---------------------------------------------------------------------------
@@ -184,6 +192,8 @@ INSTRUCTIONS = """你是 BDSM 夏令营的 MCP 服务端。本服务只负责读
    - 用户发来内容时，用 send_user_message 记录（input_type 是五种参与方式之一：
      speech 说话 / action 行动 / thought 想法 / question 提问 / ooc 跳出角色）。
    - 你用 add_ai_reply 把自己撰写的回复写入状态；可同时写入 AI 观众评论与回复灵感。
+   - 归档过去：用 import_session 把以前在别处聊过的整段课程对话导入为新会话
+     （messages 按时间顺序，user=用户、assistant=主 AI 当时的回复）。
 
 3. 五种参与方式请按原意处理：行动是描述角色正在做什么，想法是没说出声的念头，
    提问是继续了解当前主题，OOC 是暂时跳出角色与用户直接沟通。
@@ -362,6 +372,81 @@ def build_app():
             )
         if clean_suggestions:
             await asyncio.to_thread(_store().save_suggestions, session_id, clean_suggestions)
+        return await get_session(session_id=session_id, visitor_id=visitor_id)
+
+    @server.tool()
+    async def import_session(
+        *,
+        topic: str,
+        messages: list[ImportMessage],
+        mode: str = "study",
+        ai_name: str = "",
+        audience_enabled: bool = False,
+        audience_style: str = "好奇",
+        audience_activity: str = "偶尔评论",
+        visitor_id: str = DEFAULT_VISITOR,
+    ) -> dict[str, Any]:
+        """把一段过去的对话归档为一个新会话（把以前在 ChatGPT 里聊过的课程搬进夏令营系统）。
+
+        messages 按时间顺序排列；role="user" 是用户消息（可带 input_type），
+        role="assistant" 是主 AI 当时的回复。导入后返回会话完整状态。"""
+        topic = str(topic or "").strip()[:160]
+        mode = str(mode or "")
+        style = str(audience_style or "")
+        activity = str(audience_activity or "")
+        ai_name = _clean_name(ai_name)
+        visitor_id = str(visitor_id or "").strip()
+        if not topic or not visitor_id:
+            raise ValueError("topic 与 visitor_id 不能为空")
+        if len(ai_name) > 40:
+            raise ValueError("ai_name 不能超过 40 个字符")
+        if mode not in MODES:
+            raise ValueError(f"mode 必须是 {sorted(MODES)} 之一")
+        if style not in AUDIENCE_STYLES:
+            raise ValueError(f"audience_style 必须是 {sorted(AUDIENCE_STYLES)} 之一")
+        if activity not in AUDIENCE_ACTIVITY:
+            raise ValueError(f"audience_activity 必须是 {sorted(AUDIENCE_ACTIVITY)} 之一")
+        if not messages:
+            raise ValueError("messages 不能为空")
+        if len(messages) > 200:
+            raise ValueError("messages 不能超过 200 条")
+        cleaned: list[dict[str, str]] = []
+        for item in messages:
+            role = str(item.role or "").strip().lower()
+            content = str(item.content or "").strip()
+            if role == "user":
+                input_type = str(item.input_type or "").strip()
+                if input_type not in INPUT_TYPES:
+                    raise ValueError(f"user 消息的 input_type 必须是 {sorted(INPUT_TYPES)} 之一")
+                if not content or len(content) > 3000:
+                    raise ValueError("user 消息内容不能为空且不能超过 3000 个字符")
+                cleaned.append({"role": "user", "input_type": input_type, "content": content})
+            elif role == "assistant":
+                if not content or len(content) > 10000:
+                    raise ValueError("assistant 消息内容不能为空且不能超过 10000 个字符")
+                cleaned.append({"role": "assistant", "content": content})
+            else:
+                raise ValueError("role 必须是 user 或 assistant")
+        values = {
+            "visitor_id": visitor_id,
+            "topic": topic,
+            "mode": mode,
+            "audience_enabled": bool(audience_enabled),
+            "audience_style": style,
+            "audience_activity": activity,
+            "ai_name": ai_name,
+        }
+        session_id = await asyncio.to_thread(_store().create_session, values)
+        speaker = ai_name or "AI"
+        for item in cleaned:
+            if item["role"] == "user":
+                await asyncio.to_thread(
+                    _store().add_message, session_id, "user", item["input_type"], "你", item["content"], ""
+                )
+            else:
+                await asyncio.to_thread(
+                    _store().add_message, session_id, "main_ai", "reply", speaker, item["content"], ""
+                )
         return await get_session(session_id=session_id, visitor_id=visitor_id)
 
     @server.tool()
