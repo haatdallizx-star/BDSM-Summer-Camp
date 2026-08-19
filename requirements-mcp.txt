@@ -1,0 +1,3 @@
+# BDSM 夏令营 MCP Server 依赖（仅 MCP 进程需要，主服务端仍保持 Python 标准库）
+# 安装：python -m venv .venv && .venv/Scripts/python -m pip install -r requirements-mcp.txt
+mcp>=1.24,<2.0

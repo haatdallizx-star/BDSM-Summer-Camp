@@ -129,6 +129,57 @@ pnpm dev
 
 公开版没有绑定任何私人网关、私人记忆项目、模型供应商或部署域名。接口字段见 [docs/PROVIDER_PROTOCOL.md](./docs/PROVIDER_PROTOCOL.md)，设计决策见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
 
+## 用 ChatGPT 接入（MCP 模式）
+
+想让 **ChatGPT 自己负责对话、推理与角色扮演**，夏令营只负责保存游戏状态，可以用新增的 MCP Server。它把夏令营的会话 / 消息 / 回复灵感 / BDSM Wiki 词条缓存暴露为 MCP 工具，**不会调用任何第三方 LLM**。
+
+```text
+ChatGPT（对话与推理层）
+   ↕ MCP 协议（stdio 或 streamable-http）
+夏令营 MCP Server（server/mcp_server.py，工具与状态层）
+   ↕ 直接读写
+SQLite 游戏状态（会话 / 消息 / 灵感 / 词条缓存）
+```
+
+### 安装与启动
+
+```bash
+python -m venv .venv
+.venv/Scripts/python -m pip install -r requirements-mcp.txt
+.venv/Scripts/python server/mcp_server.py                      # stdio（默认，适合本机 MCP 客户端）
+.venv/Scripts/python server/mcp_server.py --transport streamable-http --port 8766  # HTTP
+```
+
+默认使用 `data/camp.db`（与网页共用同一份状态）；也可以用 `--db` 或 `CAMP_DB_PATH` 指定其他数据库。
+
+### 暴露的工具
+
+| 工具 | 用途 |
+| --- | --- |
+| `get_catalog` | BDSM Wiki 三栏完整词条目录（含来源链接） |
+| `get_topic` | 获取某词条的 BDSM Wiki 原文知识卡（联网获取并缓存） |
+| `start_session` | 创建新会话（不会自动生成开场，由 ChatGPT 撰写） |
+| `list_sessions` | 最近 10 个会话摘要 |
+| `get_session` | 完整会话状态：设置、五种参与方式、知识卡摘要、消息历史、回复灵感 |
+| `get_history` | 会话消息历史（只读） |
+| `send_user_message` | 记录用户本轮输入（说话 / 行动 / 想法 / 提问 / OOC），不生成回复 |
+| `add_ai_reply` | 把 ChatGPT 撰写的回复写入状态（可同时写入 AI 观众评论与回复灵感） |
+| `update_suggestions` | 更新回复灵感 |
+| `delete_session` | 删除会话（重置） |
+
+另有一个只读资源 `camp://catalog` 提供完整词条目录。所有写入都会持久化到 SQLite，跨调用与重启保持不变。
+
+### 在 ChatGPT 中接入
+
+- **本机（stdio）**：在 ChatGPT 的 MCP 配置中添加一个本地服务器，命令为 `.venv/Scripts/python`，参数为 `server/mcp_server.py --transport stdio`，工作目录为本仓库根目录。
+- **远程 / 开发者模式（streamable-http）**：MCP URL 填 `http://127.0.0.1:8766/mcp`（首次阶段仅监听本机，无需认证）。公网使用前应先加访问控制与认证。
+
+MCP 模式的协议级测试：
+
+```bash
+.venv/Scripts/python -m unittest -v server/test_mcp_server.py
+```
+
 ## 测试
 
 ```bash
