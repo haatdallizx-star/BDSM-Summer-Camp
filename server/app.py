@@ -25,6 +25,7 @@ from urllib.request import Request, urlopen
 try:
     from .providers import (
         AIProvider,
+        ManualProvider,
         MemoryProvider,
         build_ai_provider,
         build_audience_ai_provider,
@@ -33,6 +34,7 @@ try:
 except ImportError:  # Direct execution: python server/app.py
     from providers import (
         AIProvider,
+        ManualProvider,
         MemoryProvider,
         build_ai_provider,
         build_audience_ai_provider,
@@ -525,6 +527,7 @@ class App:
         self.store = Store(Path(os.environ.get("CAMP_DB_PATH", "./data/camp.db")))
         self.wiki = WikiClient(self.store)
         self.ai_provider = build_ai_provider()
+        self.manual_mode = isinstance(self.ai_provider, ManualProvider)
         self.audience_ai_provider = build_audience_ai_provider(self.ai_provider)
         self.memory_provider = build_memory_provider()
         self.camp_ai = CampAI(self.ai_provider, self.memory_provider, self.audience_ai_provider)
@@ -557,6 +560,21 @@ class App:
                 return False
             bucket.append(now)
             return True
+
+    def safe_topic(self, title: str) -> dict[str, Any]:
+        """拉取词条知识卡，失败时降级到缓存/空卡片（manual 模式不依赖 wiki）。"""
+        try:
+            return self.wiki.topic(title)
+        except RuntimeError:
+            logging.warning("wiki unavailable title=%s", title)
+            cached = self.store.topic_any_age(title)
+            if cached:
+                return cached
+            return {
+                "description": "",
+                "content": "",
+                "source_url": f"{WIKI_ORIGIN}/{quote(title.replace(' ', '_'), safe='')}",
+            }
 
     def public_session(
         self,
@@ -705,6 +723,10 @@ class Handler(BaseHTTPRequestHandler):
             if not row:
                 self._error(HTTPStatus.NOT_FOUND, "没有找到这次体验")
                 return
+            if self.server.app.manual_mode:
+                # manual 模式：词条知识卡仅作展示，拉不到就降级，读取不能依赖 wiki。
+                self._json(HTTPStatus.OK, {"session": self.server.app.public_session(row, topic=self.server.app.safe_topic(row["topic"]))})
+                return
             try:
                 self._json(HTTPStatus.OK, {"session": self.server.app.public_session(row)})
             except RuntimeError as exc:
@@ -745,6 +767,14 @@ class Handler(BaseHTTPRequestHandler):
                 "audience_enabled": enabled, "audience_style": style,
                 "audience_activity": activity, "ai_name": ai_name,
             }
+            if self.server.app.manual_mode:
+                # AI_PROVIDER=manual：不生成开场，开场由 ChatGPT 通过 MCP 撰写；
+                # 词条知识卡仅作展示，拉不到就降级，不影响建会话。
+                session_id = self.server.app.store.create_session(values)
+                row = self.server.app.store.get_session_row(session_id, visitor)
+                assert row is not None
+                self._json(HTTPStatus.CREATED, {"session": self.server.app.public_session(row, topic=self.server.app.safe_topic(topic))})
+                return
             try:
                 topic_data = self.server.app.wiki.topic(topic)
             except RuntimeError as exc:
@@ -788,6 +818,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(HTTPStatus.NOT_FOUND, "没有找到这次体验")
                 return
             previous = self.server.app.store.messages(row["id"])
+            if self.server.app.manual_mode:
+                # AI_PROVIDER=manual：只记录用户输入，回复由 ChatGPT 通过 MCP 写入；
+                # 词条知识卡仅作展示，拉不到就降级，不影响记录消息。
+                self.server.app.store.add_message(row["id"], "user", input_type, "你", content)
+                refreshed = self.server.app.store.get_session_row(row["id"], visitor)
+                assert refreshed is not None
+                self._json(HTTPStatus.OK, {"session": self.server.app.public_session(refreshed, topic=self.server.app.safe_topic(row["topic"]))})
+                return
             try:
                 topic_data = self.server.app.wiki.topic(row["topic"])
             except RuntimeError as exc:

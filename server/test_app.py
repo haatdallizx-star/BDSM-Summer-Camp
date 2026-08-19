@@ -390,5 +390,158 @@ class StageApiTests(unittest.TestCase):
         self.assertIn("BDSM Wiki", json.loads(messaged.exception.read())["message"])
 
 
+class ManualModeApiTests(unittest.TestCase):
+    """AI_PROVIDER=manual：服务端只读写状态，不生成任何 AI 回复。"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.old = dict(os.environ)
+        os.environ.update({
+            "AI_PROVIDER": "manual",
+            "CAMP_DB_PATH": str(Path(self.temp.name) / "app.db"),
+            "CAMP_BIND_HOST": "127.0.0.1",
+            "CAMP_PORT": "0",
+            "CAMP_ALLOWED_ORIGINS": "http://localhost:3000",
+        })
+        self.app = camp.App()
+        self.app.memory_provider = FakeMemory()
+        self.app.wiki.topic = lambda title: topic(title)
+        self.server = camp.Server(("127.0.0.1", 0), self.app)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+        self.visitor = str(uuid.uuid4())
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+        os.environ.clear()
+        os.environ.update(self.old)
+        self.temp.cleanup()
+
+    def request(self, method, path, body=None, origin="http://localhost:3000"):
+        data = json.dumps(body).encode() if body is not None else None
+        request = Request(
+            self.base + path,
+            data=data,
+            method=method,
+            headers={"Content-Type": "application/json", "Origin": origin},
+        )
+        with urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read())
+
+    def _create(self):
+        status, payload = self.request("POST", "/api/sessions", {
+            "visitor_id": self.visitor,
+            "topic": "Consent",
+            "mode": "study",
+            "ai_name": "眠猫",
+            "audience_enabled": False,
+            "audience_style": "好奇",
+            "audience_activity": "偶尔评论",
+        })
+        self.assertEqual(status, 201)
+        return payload["session"]["id"]
+
+    def test_manual_create_returns_session_without_opening(self):
+        session_id = self._create()
+        status, payload = self.request("GET", f"/api/sessions/{session_id}?visitor_id={self.visitor}")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["session"]["messages"], [])
+
+    def test_manual_message_stores_user_input_only(self):
+        session_id = self._create()
+        status, payload = self.request("POST", f"/api/sessions/{session_id}/messages", {
+            "visitor_id": self.visitor,
+            "input_type": "speech",
+            "content": "你好，开始吧",
+        })
+        self.assertEqual(status, 200)
+        messages = payload["session"]["messages"]
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0]["role"], "user")
+        self.assertEqual(messages[0]["speaker"], "你")
+        self.assertEqual(messages[0]["content"], "你好，开始吧")
+        self.assertNotIn("main_ai", [item["role"] for item in messages])
+
+    def test_manual_create_survives_wiki_outage(self):
+        def unavailable(_title):
+            raise RuntimeError("BDSM Wiki 暂时无法访问，请稍后再试")
+
+        self.app.wiki.topic = unavailable
+        status, payload = self.request("POST", "/api/sessions", {
+            "visitor_id": self.visitor,
+            "topic": "Consent",
+            "mode": "study",
+            "ai_name": "眠猫",
+            "audience_enabled": False,
+            "audience_style": "好奇",
+            "audience_activity": "偶尔评论",
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual(payload["session"]["messages"], [])
+        self.assertEqual(payload["session"]["topic_excerpt"], "")
+
+    def test_manual_message_survives_wiki_outage(self):
+        session_id = self.app.store.create_session({
+            "visitor_id": self.visitor,
+            "topic": "Consent",
+            "mode": "study",
+            "ai_name": "眠猫",
+            "audience_enabled": False,
+            "audience_style": "好奇",
+            "audience_activity": "偶尔评论",
+        })
+
+        def unavailable(_title):
+            raise RuntimeError("BDSM Wiki 暂时无法访问，请稍后再试")
+
+        self.app.wiki.topic = unavailable
+        status, payload = self.request("POST", f"/api/sessions/{session_id}/messages", {
+            "visitor_id": self.visitor,
+            "input_type": "speech",
+            "content": "就算 wiki 挂了我也要发这条",
+        })
+        self.assertEqual(status, 200)
+        messages = payload["session"]["messages"]
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0]["role"], "user")
+        self.assertEqual(messages[0]["content"], "就算 wiki 挂了我也要发这条")
+
+    def test_manual_get_session_survives_wiki_outage(self):
+        session_id = self.app.store.create_session({
+            "visitor_id": self.visitor,
+            "topic": "Consent",
+            "mode": "study",
+            "ai_name": "眠猫",
+            "audience_enabled": False,
+            "audience_style": "好奇",
+            "audience_activity": "偶尔评论",
+        })
+
+        def unavailable(_title):
+            raise RuntimeError("BDSM Wiki 暂时无法访问，请稍后再试")
+
+        self.app.wiki.topic = unavailable
+        status, payload = self.request("GET", f"/api/sessions/{session_id}?visitor_id={self.visitor}")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["session"]["id"], session_id)
+
+    def test_manual_health_reports_manual_provider(self):
+        status, payload = self.request("GET", "/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["ai"]["provider"], "manual")
+        self.assertTrue(payload["ai"]["configured"])
+
+    def test_manual_manual_provider_complete_is_a_safety_net(self):
+        from server.providers.ai import ManualProvider, ProviderError
+
+        provider = ManualProvider()
+        self.assertTrue(provider.configured)
+        with self.assertRaises(ProviderError):
+            provider.complete([], purpose="main", session_id="s")
+
+
 if __name__ == "__main__":
     unittest.main()

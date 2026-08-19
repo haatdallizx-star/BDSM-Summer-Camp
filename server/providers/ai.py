@@ -150,10 +150,39 @@ class OpenAICompatibleProvider(AIProvider):
         return text[:20_000]
 
 
+class ManualProvider(AIProvider):
+    """AI_PROVIDER=manual：服务端不调用任何 LLM，只读写游戏状态。
+
+    对话与角色回复由 MCP 客户端（ChatGPT）通过 MCP Server 的
+    add_ai_reply / send_user_message 工具完成。本 Provider 作为占位，
+    让 web UI 可以创建会话、记录用户输入，但不生成回复。
+    """
+
+    name = "manual"
+
+    @property
+    def configured(self) -> bool:
+        return True
+
+    def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        purpose: str,
+        session_id: str,
+    ) -> str:
+        raise ProviderError(
+            "AI_PROVIDER=manual：服务端不生成回复，"
+            "请由 ChatGPT 通过 MCP 的 add_ai_reply 写入。"
+        )
+
+
 def build_ai_provider() -> AIProvider:
     provider = os.environ.get("AI_PROVIDER", "openai_compatible").strip().lower()
     if provider == "openai_compatible":
         return OpenAICompatibleProvider()
+    if provider == "manual":
+        return ManualProvider()
     raise RuntimeError(
         f"Unknown AI_PROVIDER={provider!r}. Add a provider in server/providers/ai.py."
     )
