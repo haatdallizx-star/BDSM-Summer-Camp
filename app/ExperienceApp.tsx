@@ -490,9 +490,9 @@ export function ExperienceApp() {
       <section className="home-content" aria-label="课程目录">
         {recent.length > 0 && (
           <div className="recent-block">
-            <div className="section-heading"><p className="eyebrow">继续上次</p><span>自动保存</span></div>
+            <div className="section-heading"><p className="eyebrow">继续上次</p><span>自动保存 · {recent.length} 节课</span></div>
             <div className="recent-row">
-              {recent.slice(0, 3).map((item) => (
+              {recent.map((item) => (
                 <button type="button" key={item.id} className="recent-card" onClick={() => void openSession(item.id)}>
                   <span>{item.mode === "study" ? "学习" : "体验"}</span>
                   <strong>{item.topic}</strong>
