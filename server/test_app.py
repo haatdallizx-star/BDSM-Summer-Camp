@@ -528,6 +528,23 @@ class ManualModeApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["session"]["id"], session_id)
 
+    def test_manual_accepts_mcp_local_visitor(self):
+        # 网页与 MCP 共享默认访客 mcp-local，网页会话应能被 MCP 默认读到。
+        status, payload = self.request("POST", "/api/sessions", {
+            "visitor_id": "mcp-local",
+            "topic": "Consent",
+            "mode": "study",
+            "ai_name": "眠猫",
+            "audience_enabled": False,
+            "audience_style": "好奇",
+            "audience_activity": "偶尔评论",
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual(payload["session"]["messages"], [])
+        status, listed = self.request("GET", "/api/sessions?visitor_id=mcp-local")
+        self.assertEqual(status, 200)
+        self.assertEqual(listed["sessions"][0]["id"], payload["session"]["id"])
+
     def test_manual_health_reports_manual_provider(self):
         status, payload = self.request("GET", "/health")
         self.assertEqual(status, 200)

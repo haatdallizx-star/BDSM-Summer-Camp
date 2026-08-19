@@ -65,14 +65,10 @@ const inputTypes: Array<{ id: InputType; label: string; hint: string }> = [
   { id: "ooc", label: "OOC", hint: "跳出角色，直接和 AI 讨论……" },
 ];
 
+// 网页与 MCP 默认访客共用 "mcp-local"：网页发的消息 ChatGPT 默认就能读到，
+// ChatGPT 建的会话网页刷新也能看到（单用户私人站点，无需访客号手传）。
 function getVisitorId() {
-  const key = "bdsm-summer-camp-visitor";
-  let value = window.localStorage.getItem(key);
-  if (!value) {
-    value = window.crypto.randomUUID();
-    window.localStorage.setItem(key, value);
-  }
-  return value;
+  return "mcp-local";
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {

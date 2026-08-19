@@ -665,7 +665,11 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def _visitor(value: Any) -> str | None:
         text = str(value or "").strip()
-        return text if UUID_RE.fullmatch(text) else None
+        # 允许 UUID 以及 MCP 默认访客号 mcp-local：网页与 ChatGPT 共享同一访客，
+        # 这样网页发的消息 ChatGPT 默认就能读到，反之亦然（单用户私人站点）。
+        if UUID_RE.fullmatch(text) or text == "mcp-local":
+            return text
+        return None
 
     def do_OPTIONS(self) -> None:
         if not self._cors():
